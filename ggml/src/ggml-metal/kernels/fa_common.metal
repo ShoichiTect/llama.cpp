@@ -447,14 +447,23 @@ void kernel_flash_attn_ext_impl(
 
                     const float2 s2b = blk_cur != 2 ? s2_t(sm2[j*SH + tiisg]) : float2(0.0f);
 
-                    // the cells are ordered by position, so the last one is the nearest to the query:
-                    // when even that one is farther than the extent, every cell of the chunk gets the
-                    // pad bucket and the bias is a single value for the whole chunk
+                    // the cells of a chunk are NOT ordered by position: the swa cache is a ring and
+                    // wraps, and the unified cache hands the cells out in allocation order. the nearest
+                    // cell of the chunk is therefore the one with the largest position, not the last
+                    // cell: when even that one is farther than the extent, every cell of the chunk gets
+                    // the pad bucket and the bias is a single value for the whole chunk
                     const int64_t kv0  = (int64_t) ic0*C;
-                    const int64_t kvl  = min(kv0 + C - 1, (int64_t) args.n_kv_pos - 1);
-                    const int32_t kpl  = kvpos[kvl + (int64_t) args.n_kv_pos*ih3];
 
-                    if (kpl >= 0 && qp - kpl >= args.rel_ext) {
+                    int32_t kpmax = -1;
+                    FOR_UNROLL (short ii = 0; ii < 2; ++ii) {
+                        const int64_t kv = kv0 + 2*tiisg + ii;
+                        if (kv < args.n_kv_pos) {
+                            kpmax = max(kpmax, kvpos[kv + (int64_t) args.n_kv_pos*ih3]);
+                        }
+                    }
+                    kpmax = simd_max(kpmax);
+
+                    if (kpmax >= 0 && qp - kpmax >= args.rel_ext) {
                         s2 += float2(half2(s2b + *(device const float *) (ptok + (int64_t) args.rel_ext*args.nb1_bias)));
                     } else {
                         float2 bs = float2(0.0f);
