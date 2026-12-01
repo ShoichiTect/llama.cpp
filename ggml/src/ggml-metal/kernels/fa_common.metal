@@ -447,46 +447,34 @@ void kernel_flash_attn_ext_impl(
 
                     const float2 s2b = blk_cur != 2 ? s2_t(sm2[j*SH + tiisg]) : float2(0.0f);
 
-                    // the cells of a chunk are NOT ordered by position: the swa cache is a ring and
-                    // wraps, and the unified cache hands the cells out in allocation order. the nearest
-                    // cell of the chunk is therefore the one with the largest position, not the last
-                    // cell: when even that one is farther than the extent, every cell of the chunk gets
-                    // the pad bucket and the bias is a single value for the whole chunk
-                    const int64_t kv0  = (int64_t) ic0*C;
+                    // the bucket is the distance from the query to the cell, clamped to rel_ext: the
+                    // last bucket holds the value for the cells that are empty, in the future or
+                    // farther than the extent. every cell is evaluated one by one: the cells of a
+                    // chunk are NOT ordered by position (the swa cache is a ring and wraps, the
+                    // unified cache hands the cells out in allocation order), so a shortcut that
+                    // assumed an order was wrong for a wrapped cache
+                    const int64_t kv0 = (int64_t) ic0*C;
 
-                    int32_t kpmax = -1;
+                    float2 bs = float2(0.0f);
                     FOR_UNROLL (short ii = 0; ii < 2; ++ii) {
                         const int64_t kv = kv0 + 2*tiisg + ii;
+                        int32_t b = args.rel_ext;
                         if (kv < args.n_kv_pos) {
-                            kpmax = max(kpmax, kvpos[kv + (int64_t) args.n_kv_pos*ih3]);
-                        }
-                    }
-                    kpmax = simd_max(kpmax);
-
-                    if (kpmax >= 0 && qp - kpmax >= args.rel_ext) {
-                        s2 += float2(half2(s2b + *(device const float *) (ptok + (int64_t) args.rel_ext*args.nb1_bias)));
-                    } else {
-                        float2 bs = float2(0.0f);
-                        FOR_UNROLL (short ii = 0; ii < 2; ++ii) {
-                            const int64_t kv = kv0 + 2*tiisg + ii;
-                            int32_t b = args.rel_ext;
-                            if (kv < args.n_kv_pos) {
-                                const int32_t kp = kvpos[kv + (int64_t) args.n_kv_pos*ih3];
-                                const int32_t d  = qp - kp;
-                                if (kp >= 0 && d >= 0 && d < args.rel_ext) {
-                                    b = d;
-                                }
-                            }
-
-                            const float bv = *(device const float *) (ptok + (int64_t) b*args.nb1_bias);
-                            if (ii == 0) {
-                                bs.x = bv;
-                            } else {
-                                bs.y = bv;
+                            const int32_t kp = kvpos[kv + (int64_t) args.n_kv_pos*ih3];
+                            const int32_t d  = qp - kp;
+                            if (kp >= 0 && d >= 0 && d < args.rel_ext) {
+                                b = d;
                             }
                         }
-                        s2 += float2(half2(bs + s2b));
+
+                        const float bv = *(device const float *) (ptok + (int64_t) b*args.nb1_bias);
+                        if (ii == 0) {
+                            bs.x = bv;
+                        } else {
+                            bs.y = bv;
+                        }
                     }
+                    s2 += float2(half2(bs + s2b));
                 } else if (blk_cur != 2) {
                     if (FC_flash_attn_ext_has_bias) {
                         s2 += s2_t(sm2[j*SH + tiisg])*slope;
